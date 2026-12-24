@@ -30,7 +30,7 @@ jobs:
             gettext git libncurses-dev libssl-dev rsync unzip zlib1g-dev file wget python3
 
       - name: Clone OpenWrt v25.12.7
-        run: git clone --depth 1 --branch v25.12.7 https://github.com openwrt
+        run: git clone --depth 1 --branch v25.12.7 https://github.com/openwrt/openwrt.git openwrt
 
       - name: Copy package into OpenWrt tree
         run: cp -r package/package/kernel/kmod-cciss openwrt/package/kernel/kmod-cciss
