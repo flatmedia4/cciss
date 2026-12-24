@@ -63,16 +63,19 @@ jobs:
             openwrt/.ccache
             openwrt/staging_dir
             openwrt/build_dir
-          key: ow-v25.12.7-x86_64-${{ github.sha }}
+          key: ow-v25.12.7-x86_64-toolchain
           restore-keys: |
             ow-v25.12.7-x86_64-
-          save-always: true
 
       - name: Build tools and toolchain
         working-directory: openwrt
         run: make -j$(nproc) tools/install toolchain/install
 
-      - name: Build kernel and kmod-cciss
+      - name: Build Linux kernel
+        working-directory: openwrt
+        run: make -j$(nproc) target/linux/compile
+
+      - name: Build kmod-cciss
         working-directory: openwrt
         run: make package/kernel/kmod-cciss/compile V=s -j$(nproc)
 
