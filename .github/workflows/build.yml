@@ -1,0 +1,86 @@
+name: Build kmod-cciss (OpenWrt 25.12.7)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af || true
+          df -h /
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential rsync unzip libncurses-dev git
+
+      - name: Cache toolchain and downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            openwrt/dl
+            openwrt/staging_dir
+            openwrt/build_dir/toolchain-*
+          key: ow-25127-x86_64-v1
+          restore-keys: ow-25127-x86_64-
+
+      - name: Clone OpenWrt v25.12.7
+        run: |
+          git clone --depth 1 --branch v25.12.7 https://git.openwrt.org/openwrt.git
+          cd openwrt
+          cp -a ../package/kernel/kmod-cciss package/kernel/
+
+      - name: Configure (x86_64, kmod-cciss)
+        run: |
+          cd openwrt
+          printf 'CONFIG_TARGET_x86=y\nCONFIG_TARGET_x86_64=y\nCONFIG_TARGET_x86_64_DEVICE_generic=y\nCONFIG_PACKAGE_kmod-cciss=m\n' >> .config
+          make defconfig
+          grep -E '^(CONFIG_TARGET_x86_64|CONFIG_PACKAGE_kmod-cciss)' .config
+
+      - name: Build tools and toolchain
+        run: |
+          cd openwrt
+          make -j$(nproc) tools/install toolchain/install
+
+      - name: Build kernel (x86_64)
+        run: |
+          cd openwrt
+          make -j$(nproc) target/linux/compile
+
+      - name: Build kmod-cciss
+        run: |
+          cd openwrt
+          make -j$(nproc) package/cciss/compile V=s
+
+      - name: Show module info
+        run: |
+          cd openwrt
+          K=$(find bin/packages -name 'kmod-cciss*.apk' | head -1)
+          echo "Package: $K"
+          ls -la bin/packages/*/ | head -50
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: kmod-cciss-apk
+          path: openwrt/bin/**/kmod-cciss*.apk
+          if-no-files-found: error
+
+      - name: Upload build logs (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            openwrt/logs/**
+            openwrt/package/cciss/build/cciss-3.6.26-4.13.16/cciss.c
