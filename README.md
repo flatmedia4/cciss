@@ -1,30 +1,68 @@
-kmod-cciss для OpenWrt 25.12.7 (сборка в GitHub Actions)
-Пакет содержит вычищенный из SCSI-зависимостей исходник драйвера
-HP Smart Array cciss (база: ядро 4.13.16, v3.6.26) и порт-заметки.
-Как собрать
-Создайте публичный репозиторий на GitHub (например, `kmod-cciss-openwrt`).
-Загрузите в него все файлы этой папки, сохранив структуру:
-`.github/workflows/build.yml`, `package/kernel/kmod-cciss/...`, `NOTES.md`.
-Через веб-интерфейс: "Add file -> Upload files", перетащив всё содержимое
-папки (скрытый каталог `.github` тоже нужен!).
-Вкладка Actions: если workflow не включился — нажмите "Enable workflow".
-Запустите вручную: Actions -> Build kmod-cciss -> Run workflow, либо
-просто запушьте любой коммит.
-Первая сборка: ~40-70 минут (toolchain с нуля). Повторные: 5-15 минут
-благодаря кешу (actions/cache).
-Готовый пакет: в списке завершённой работы (run) -> Artifacts ->
-`kmod-cciss-apk` -> внутри `kmod-cciss_<версия>_<ядро>.apk`.
-Как установить на роутер
-    # скопировать apk на устройство (scp через ssh)
-    scp kmod-cciss_*.apk root@192.168.1.1:/tmp/
-    ssh root@192.168.1.1
-    apk add --allow-untrusted /tmp/kmod-cciss_*.apk
-    dmesg | grep cciss          # ожидаемо сообщения драйвера
-    ls /dev/cciss/              # c0d0, c0d0p1, ...
+# kmod-cciss для OpenWrt 25.12.x (ядро 6.12)
 
-Важно
-Это порт-заготовка для ядра 6.12: конверсия legacy request_fn в blk-mq
-ещё НЕ выполнена. Правки и план — в NOTES.md. Первые сборки почти
-наверняка падут на blk-mq-API — это нормально, итерируемся по логам.
-Если сборка падает, в артефакте `build-logs` лежит лог и патченный
-cciss.c, которые нужно прислать обратно.
+Пакет содержит порт HP Smart Array `cciss` (исходная база Linux 4.13.16,
+версия драйвера 3.6.26) на современный блочный API `blk-mq`.
+
+## Текущее состояние
+
+- legacy `request_fn` заменён на `blk-mq` (`queue_rq`, `.init_request`,
+  completion и tag set);
+- адаптированы procfs и DMA API для современного ядра;
+- SCSI tape и SCSI ioctl proxy отключены; для команд управления контроллером
+  сохранены `CCISS_PASSTHRU` и `CCISS_BIG_PASSTHRU`;
+- обработка ошибок регистрации диска учитывает владение очередью `gendisk`
+  и освобождение sysfs-объекта; проверка MMIO-сигнатуры CISS выполняется
+  через `readb()` без зависимости от необязательного `CONFIG_CHECK_SIGNATURE`.
+
+Статическая компиляция не доказывает работоспособность контроллера и дисков.
+Аппаратная проверка на Smart Array 6i и проверка полного цикла OpenWrt CI
+должны выполняться отдельно. Не используйте этот модуль на единственной копии
+ценных данных до завершения тестов.
+
+## GitHub Actions
+
+Workflow `.github/workflows/build.yml` собирает OpenWrt 25.12.7 для x86_64,
+собирает kernel/toolchain, затем пакет `kmod-cciss`. Запуск: вкладка Actions
+-> `Build kmod-cciss` -> `Run workflow`, либо push в `main`/`master`.
+
+Успешный запуск должен завершиться публикацией артефакта `kmod-cciss-apk`.
+В нём должен находиться пакет `kmod-cciss_*.apk`. При ошибке артефакт
+`build-logs` содержит логи этапов сборки и конфигурацию OpenWrt.
+
+## Локальная сборка в дереве OpenWrt
+
+```sh
+# из корня дерева OpenWrt, после копирования package/kernel/kmod-cciss
+make defconfig
+make -j"$(nproc)" tools/install toolchain/install
+make -j"$(nproc)" target/linux/compile
+make -j"$(nproc)" package/kernel/kmod-cciss/compile V=s
+
+find bin/packages -type f -name 'kmod-cciss*.apk' -print
+```
+
+## Установка на тестовую систему OpenWrt
+
+```sh
+scp kmod-cciss_*.apk root@192.168.1.1:/tmp/
+ssh root@192.168.1.1
+apk add --allow-untrusted /tmp/kmod-cciss_*.apk
+modprobe cciss
+dmesg | grep -i cciss
+ls -l /dev/cciss/
+```
+
+Перед установкой убедитесь, что пакет собран для точно той же версии ядра,
+архитектуры и vermagic, что установлены на целевой системе.
+
+## Минимальная аппаратная проверка
+
+Проверяйте на отдельном тестовом логическом диске:
+
+1. обнаружение PCI-контроллера и загрузку `cciss` без oops/panic;
+2. обнаружение логических дисков и создание `/dev/cciss/c*d*`;
+3. чтение и запись тестового файла с последующей проверкой контрольной суммы;
+4. повторное сканирование LUN и корректное удаление/повторное добавление тестового диска;
+5. удаление модуля/контроллера и отсутствие зависаний или ошибок use-after-free.
+
+До успешного завершения этой проверки статус драйвера — **экспериментальный**.

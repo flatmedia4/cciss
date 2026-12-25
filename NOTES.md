@@ -1,7 +1,9 @@
 # kmod-cciss: port of HP Smart Array driver for OpenWrt 25.12 (kernel 6.12)
 
-Base: drivers/block/cciss from Linux 4.13.16 - last in-tree version
-(removed in 4.14). Same code as out-of-tree cciss-4.6.28 (sourceforge).
+Base of `package/kernel/kmod-cciss/src`: `drivers/block/cciss` from Linux
+4.13.16 (last in-tree version; removed in 4.14). The separately supplied
+`cciss-3.6.28-25.tar.bz2` is a comparison/reference source, not the direct
+base of this OpenWrt package.
 
 ## Build profile (already applied in this source)
 - CONFIG_CISS_SCSI_TAPE **disabled**: no tape drive on the Smart Array bus;
@@ -16,38 +18,38 @@ Base: drivers/block/cciss from Linux 4.13.16 - last in-tree version
   inline helpers. Verify after the port build with:
   nm cciss.ko | grep -i scsi  (should show nothing from scsi core)
 
-## What must be rewritten for kernel 6.12 (main items)
+## Current port status (Linux 6.12)
 
-1. request_fn -> blk-mq (the biggest piece).
-   Code: cciss.c:1966-1968 (request_fn = do_cciss_request, cmd_size,
-   initialize_rq_fn), do_cciss_request,
-   blk_start_queue/blk_stop_queue (1807, 3481 pre-patch numbering).
-   Since kernel 5.0 legacy request_fn is forbidden: need blk_mq_ops +
-   blk_mq_tag_set with cmd_size = sizeof(struct cciss_cmd_ctx),
-   implement .queue_rq, completion via blk_mq_complete_request;
-   replace blk_start/stop_queue with blk_mq_start_stopped_hw_queues /
-   blk_mq_run_hw_queue. This rewrite also absorbs:
-   - struct scsi_request as per-request storage (cmd/result/sense) is
-     GONE from modern kernels (include/scsi/scsi_request.h was removed
-     around 5.15): store CDB/result/sense in your own ctx struct,
-     like hpsa does with its CommandList.
-   - REQ_OP_SCSI_IN/OUT request opcodes disappear together with it.
-   - initialize_rq_fn -> blk-mq .init_request callback.
-2. put_disk() - removed in 5.11+; gendisk freeing via del_gendisk()/
-   blk_mq_free_tag_set.
-3. queue->queuedata - removed in 5.16; keep context in
-   gendisk->private_data (cciss already uses it).
-4. blk_end_request_all() - removed; use blk_mq_end_request().
-5. Minor: check class_create() (no module arg since 6.4), procfs entries.
+The source in this repository already contains the blk-mq port; the legacy
+`request_fn` conversion is not pending. The implementation includes:
 
-Scope estimate: ~300-500 lines of changes, 1-2 days for an experienced
-kernel developer. The hard part is converting do_cciss_request to
-blk-mq (command pool, chain blocks, multiple logical volumes).
+- `cciss_queue_rq()` and `cciss_init_request()` through `blk_mq_ops`;
+- per-request `cciss_cmd_ctx`, completion through `blk_mq_end_request()` and
+  the controller-wide blk-mq tag set;
+- explicit disk allocation with `blk_mq_alloc_disk()` and `GD_ADDED` state;
+- modern procfs (`proc_ops` / `pde_data`) and DMA API calls;
+- no SCSI tape registration and no SCSI ioctl proxy dependency.
+
+The current queue ownership rule is important: `blk_mq_alloc_disk()` creates
+its request queue and marks the gendisk as owning it (`GD_OWNS_QUEUE`). Do not
+call `blk_mq_destroy_queue()` / `blk_put_queue()` manually from an add-disk
+error path, and do not clear `disk->queue`; `put_disk()` releases the owned
+queue. An add-disk error path must clear the driver's `drv->queue` back-pointer
+and then let the gendisk cleanup release the queue.
+
+`put_disk()` is still present in Linux 6.12. Do not use the obsolete claim that
+it was removed in 5.11. Likewise, `queue->queuedata` is available in the 6.12
+headers used for this port; it is not correct to describe it as removed in 5.16.
+
+SCSI tape support, the SCSI ioctl proxy, 32-bit compat passthrough ioctls and
+some historical diagnostic interfaces are outside the current package scope.
+The passthrough interfaces retained by this port are `CCISS_PASSTHRU` and
+`CCISS_BIG_PASSTHRU`.
 
 ## Build (Ubuntu/Debian x86_64)
 
     sudo apt install build-essential git rsync python3
-    git clone --branch v25.12.7 https://git.openwrt.org/openwrt.git
+    git clone --branch v25.12.7 https://github.com/openwrt/openwrt.git
     cd openwrt
     # copy package/kernel/kmod-cciss from this archive into the tree
     ./scripts/feeds update -a && ./scripts/feeds install -a
@@ -57,8 +59,9 @@ blk-mq (command pool, chain blocks, multiple logical volumes).
       # also: kmod-hpsa, kmod-fs-ext4, block-mount
     make defconfig
     make -j$(nproc) tools/install toolchain/install   # 30-60 min
-    make package/kernel/cciss/compile V=s             # build the module
-    # package: bin/packages/x86_64/kmod-cciss_*.apk
+    make -j"$(nproc)" target/linux/compile V=s          # build kernel/modules
+    make -j"$(nproc)" package/kernel/kmod-cciss/compile V=s
+    find bin/packages -type f -name 'kmod-cciss*.apk' -print
 
 ## Install on the server (OpenWrt lives on USB)
 
@@ -68,19 +71,24 @@ blk-mq (command pool, chain blocks, multiple logical volumes).
     ls /dev/cciss/            # c0d0, c0d0p1, ...
     # then block-mount + /etc/config/fstab as usual
 
-## Fallback plan BEFORE porting cciss (try it first!)
+## Alternative driver: hpsa (not yet validated for this target)
 
-    Install kmod-hpsa, kernel cmdline hpsa.hpsa_allow_any=1.
-    Officially Smart Array 6i is on the cciss-only list, but hpsa can
-    claim "unknown" Smart Arrays (untested path).
-    If dmesg shows "unrecognized board id 0x3230103c, ignored"
-    - hpsa refused, then cciss porting is the way.
+In the Linux 6.12 `hpsa.c` source inspected for this port, the parameter
+`hpsa_allow_any` is absent. Do not assume the option is accepted by this
+kernel or that hpsa will bind to the Smart Array 6i. Before testing, inspect
+the exact target kernel's PCI ID table and `modinfo hpsa` output. Hardware
+compatibility remains unverified; test either driver only with a non-production
+logical volume and never with the only copy of data.
 
 ## Портирование под blk-mq (Linux 6.12), вторая волна правок
 
-Модуль компилируется против ванильного ядра 6.12.122 (x86_64_defconfig)
-без предупреждений и ошибок: `make ARCH=x86_64 M=<dir> KBUILD_MODPOST_WARN=1`
-даёт готовый cciss.ko. Ван-предупреждений не было вовсе.
+В предыдущих заметках зафиксирована успешная статическая компиляция против
+vanilla Linux 6.12.122 (x86_64_defconfig). В приложенном наборе архивов нет
+полного лога этой компиляции, поэтому это следует считать записью автора
+проекта, а не воспроизведённым здесь результатом. Приложенные GitHub Actions
+логи также не подтверждают сборку пакета: workflow вызвал неверную make-цель
+`package/cciss/compile` и остановился до компиляции `cciss`. Исправленная
+цель теперь находится в `.github/workflows/build.yml`.
 
 Сделано сверх первой волны (scsi-lenta уже была вырезана ранее):
 
@@ -104,9 +112,17 @@ blk-mq (command pool, chain blocks, multiple logical volumes).
 2. Жизненный цикл gendisk:
    - alloc_disk -> blk_mq_alloc_disk(&h->tag_set, NULL, h); disk->minors =
      1 << NWD_SHIFT задан явно (для разделов p1-p15, first_minor = idx<<4).
+   - Очередь принадлежит gendisk (`GD_OWNS_QUEUE`): при ошибке регистрации
+     нельзя отдельно вызывать blk_mq_destroy_queue()/blk_put_queue() и
+     обнулять disk->queue. Очередь освобождается через put_disk().
+   - После успешного del_gendisk() сохраняется GD_ADDED до put_disk():
+     в Linux 6.12 del_gendisk() уже вызывает blk_mq_exit_queue(), а
+     disk_release() пропускает повторное завершение очереди только при
+     установленном GD_ADDED.
    - GENHD_FL_UP удалён из ядра: проверка добавленности диска теперь
-     disk->state & GD_ADDED (бит публичный), после del_gendisk бит
-     сбрасывается руками, чтобы teardown не вызывал del_gendisk дважды.
+     disk->state & GD_ADDED. После del_gendisk этот бит нельзя сбрасывать:
+     disk_release() использует его, чтобы не вызвать blk_mq_exit_queue()
+     повторно. От повторного del_gendisk защищает очистка h->gendisk[] .
    - deregister_disk (кроме disk0) полностью убирает gendisk: del_gendisk +
      put_disk + слот в NULL; если диск «изменился», update_drive_info
      создаёт новый через cciss_add_gendisk. disk0 живёт всегда (узел
@@ -139,7 +155,34 @@ blk-mq (command pool, chain blocks, multiple logical volumes).
      (SG_* кейсы остались и работают как -ENOTTY).
 
 Что осталось проверить (не сделано):
-- только статическая компиляция; на железе DL380 G4 ещё не запускался;
-- пересобрать в OpenWrt CI (перезапуск workflow, build.yml v3 уже в репо);
+- повторно собран исправленный исходник как внешний модуль против заголовков
+  Debian Linux 6.12.107; это не заменяет сборку в OpenWrt toolchain;
+- на железе DL380 G4 ещё не запускался;
+- выполнить исправленный OpenWrt CI; старый запуск завершился до компиляции
+  драйвера из-за неверной make-цели;
 - индексация тегов в прерывании (indexed tags) не менялась — стоит
   проверить поведение sendcmd-команд (неиндексированные теги) на железе.
+
+## OpenWrt CI: устранение undefined symbol `check_signature`
+
+Первый фактический запуск OpenWrt 25.12.7 (x86_64, kernel 6.12.122) прошёл
+подготовку toolchain/kernel и компиляцию `cciss.o`, но остановился на MODPOST:
+
+    ERROR: modpost: "check_signature" [cciss.ko] undefined!
+
+Это не ошибка blk-mq и не ошибка компиляции C. В Linux 6.12 функция
+`check_signature()` объявлена в `include/linux/io.h`, но её реализация собирается
+в ядро только при `CONFIG_CHECK_SIGNATURE=y` (`lib/Makefile` включает
+`check_signature.o` через этот Kconfig-параметр). В OpenWrt-конфигурации
+параметр не включён, поэтому внешний модуль не может импортировать этот символ.
+
+Исправление: `CISS_signature_present()` сравнивает четыре байта сигнатуры
+`CISS` через `readb()` непосредственно по MMIO-адресу. Это сохраняет смысл
+исходной проверки и не требует включать необязательную библиотечную функцию
+в конфигурацию ядра. Не следует подавлять MODPOST или разрешать неопределённые
+символы: драйвер должен собираться без внешней ссылки на `check_signature`.
+
+Предупреждения OpenWrt о несуществующих зависимостях других пакетов (`ruby/host`,
+`libev`, `libpam` и т. п.) в представленном логе не остановили конфигурацию и
+не являются причиной данного отказа. Следующая проверка должна повторить
+`package/kernel/kmod-cciss/compile` на том же OpenWrt 25.12.7 / Linux 6.12.122.
