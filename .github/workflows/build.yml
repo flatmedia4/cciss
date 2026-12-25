@@ -36,7 +36,7 @@ jobs:
 
       - name: Clone OpenWrt v25.12.7
         run: |
-          git clone --depth 1 --branch v25.12.7 https://git.openwrt.org/openwrt.git
+          git clone --depth 1 --branch v25.12.7 https://github.com/openwrt/openwrt.git openwrt
           cd openwrt
           cp -a ../package/kernel/kmod-cciss package/kernel/
 
