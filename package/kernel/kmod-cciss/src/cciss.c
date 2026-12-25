@@ -4130,10 +4130,22 @@ static void cciss_find_board_params(ctlr_info_t *h)
 
 static inline bool CISS_signature_present(ctlr_info_t *h)
 {
-	if (!check_signature(h->cfgtable->Signature, "CISS", 4)) {
-		dev_warn(&h->pdev->dev, "not a valid CISS config table\n");
-		return false;
+	static const u8 signature[] = { 'C', 'I', 'S', 'S' };
+	unsigned int i;
+
+	/*
+	 * check_signature() is optional in the kernel (CONFIG_CHECK_SIGNATURE)
+	 * and may not be present in OpenWrt kernels. Read the MMIO signature
+	 * directly instead of importing that optional exported symbol.
+	 */
+	for (i = 0; i < ARRAY_SIZE(signature); i++) {
+		if (readb(&h->cfgtable->Signature[i]) != signature[i]) {
+			dev_warn(&h->pdev->dev,
+				 "not a valid CISS config table\n");
+			return false;
+		}
 	}
+
 	return true;
 }
 
