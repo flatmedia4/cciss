@@ -4104,7 +4104,10 @@ static void cciss_find_board_params(ctlr_info_t *h)
 
 static inline bool CISS_signature_present(ctlr_info_t *h)
 {
-	if (!check_signature(h->cfgtable->Signature, "CISS", 4)) {
+	if ((readb(&h->cfgtable->Signature[0]) != 'C' ||
+ readb(&h->cfgtable->Signature[1]) != 'I' ||
+ readb(&h->cfgtable->Signature[2]) != 'S' ||
+ readb(&h->cfgtable->Signature[3]) != 'S')) {
 		dev_warn(&h->pdev->dev, "not a valid CISS config table\n");
 		return false;
 	}
