@@ -60,7 +60,7 @@ jobs:
       - name: Build kmod-cciss
         run: |
           cd openwrt
-          make -j$(nproc) package/cciss/compile V=s
+          make -j$(nproc) package/kernel/kmod-cciss/compile V=s
 
       - name: Show module info
         run: |
@@ -83,4 +83,4 @@ jobs:
           name: build-logs
           path: |
             openwrt/logs/**
-            openwrt/package/cciss/build/cciss-3.6.26-4.13.16/cciss.c
+            openwrt/build_dir/target-x86_64_musl/linux-x86_64/cciss-3.6.26-4.13.16/cciss.c
