@@ -954,19 +954,31 @@ static void cciss_device_release(struct device *dev)
 static long cciss_create_ld_sysfs_entry(struct ctlr_info *h,
 				       int drv_index)
 {
-	struct device *dev;
+	drive_info_struct *drv = h->drv[drv_index];
+	struct device *dev = &drv->dev;
+	int rc;
 
-	if (h->drv[drv_index]->device_initialized)
+	if (drv->device_initialized)
 		return 0;
 
-	dev = &h->drv[drv_index]->dev;
 	device_initialize(dev);
 	dev->type = &cciss_dev_type;
 	dev->bus = &cciss_bus_type;
 	dev_set_name(dev, "c%dd%d", h->ctlr, drv_index);
 	dev->parent = &h->dev;
-	h->drv[drv_index]->device_initialized = 1;
-	return device_add(dev);
+
+	rc = device_add(dev);
+	if (rc) {
+		/* device_initialize() owns a reference even when device_add()
+		 * fails.  Drop it here; the release callback frees drv.
+		 */
+		h->drv[drv_index] = NULL;
+		put_device(dev);
+		return rc;
+	}
+
+	drv->device_initialized = 1;
+	return 0;
 }
 
 /*
@@ -1793,16 +1805,12 @@ static int cciss_add_disk(ctlr_info_t *h, struct gendisk *disk,
 	if (WARN_ON(!disk))
 		return -1;
 
-	if (!disk->queue) {
-		/* The gendisk survived a deregister_disk without its queue;
-		 * create a fresh queue for it.
-		 */
-		disk->queue = blk_mq_alloc_queue(&h->tag_set, NULL, h);
-		if (IS_ERR(disk->queue)) {
-			disk->queue = NULL;
-			return -1;
-		}
-	}
+	/* Every cciss gendisk is allocated with blk_mq_alloc_disk(), which
+	 * creates and owns its request queue.  A missing queue is an invalid
+	 * disk state; do not attach an independently-owned queue here.
+	 */
+	if (WARN_ON_ONCE(!disk->queue))
+		return -1;
 
 	sprintf(disk->disk_name, "cciss/c%dd%d", h->ctlr, drv_index);
 	disk->major = h->major;
@@ -1831,9 +1839,13 @@ static int cciss_add_disk(ctlr_info_t *h, struct gendisk *disk,
 	return 0;
 
 cleanup_queue:
-	blk_mq_destroy_queue(disk->queue);
-	blk_put_queue(disk->queue);
-	disk->queue = NULL;
+	/* blk_mq_alloc_disk() set GD_OWNS_QUEUE.  The queue is released by
+	 * put_disk() in cciss_free_gendisk(); destroying it here would leave
+	 * disk->queue dangling (or NULL) and make disk release unsafe.
+	 */
+	if (h->drv[drv_index] &&
+	    h->drv[drv_index]->queue == disk->queue)
+		h->drv[drv_index]->queue = NULL;
 	return -1;
 }
 
@@ -2051,8 +2063,19 @@ static int cciss_alloc_drive_info(ctlr_info_t *h, int controller_node)
 
 static void cciss_free_drive_info(ctlr_info_t *h, int drv_index)
 {
-	kfree(h->drv[drv_index]);
+	drive_info_struct *drv = h->drv[drv_index];
+
+	if (!drv)
+		return;
+
+	if (drv->device_initialized) {
+		/* The device release callback owns the drive_info allocation. */
+		cciss_destroy_ld_sysfs_entry(h, drv_index, 1);
+		return;
+	}
+
 	h->drv[drv_index] = NULL;
+	kfree(drv);
 }
 
 static void cciss_free_gendisk(ctlr_info_t *h, int drv_index)
@@ -2060,10 +2083,11 @@ static void cciss_free_gendisk(ctlr_info_t *h, int drv_index)
 	struct gendisk *disk = h->gendisk[drv_index];
 
 	if (disk) {
-		if (disk->state & GD_ADDED) {
+		if (disk->state & GD_ADDED)
 			del_gendisk(disk);
-			clear_bit(GD_ADDED, &disk->state);
-		}
+		/* Keep GD_ADDED set after del_gendisk().  disk_release() uses it
+		 * to avoid calling blk_mq_exit_queue() a second time.
+		 */
 		put_disk(disk);
 	}
 	h->gendisk[drv_index] = NULL;
@@ -2364,7 +2388,9 @@ static int deregister_disk(ctlr_info_t *h, int drv_index,
 		if (disk->state & GD_ADDED) {
 			cciss_destroy_ld_sysfs_entry(h, drv_index, 0);
 			del_gendisk(disk);
-			clear_bit(GD_ADDED, &disk->state);
+			/* Keep GD_ADDED set until put_disk(): disk_release() uses
+			 * it to know that del_gendisk() already stopped the queue.
+			 */
 		}
 		/* The gendisk and its queue are gone for good; clear the
 		 * array slot so that a fresh gendisk and queue will be
@@ -4254,9 +4280,12 @@ static void free_hba(ctlr_info_t *h)
 	int i;
 
 	hba[h->ctlr] = NULL;
-	for (i = 0; i < CISS_MAX_LUN; i++)
+	for (i = 0; i < CISS_MAX_LUN; i++) {
 		if (h->gendisk[i] != NULL)
 			cciss_free_gendisk(h, i);
+		if (h->drv[i] != NULL)
+			cciss_free_drive_info(h, i);
+	}
 	blk_mq_free_tag_set(&h->tag_set);
 	kfree(h);
 }
@@ -5099,16 +5128,19 @@ static void cciss_remove_one(struct pci_dev *pdev)
 	remove_proc_entry(h->devname, proc_cciss);
 	unregister_blkdev(h->major, h->devname);
 
-	/* remove it from the disk list */
+	/* Remove and release every disk before freeing the controller's
+	 * blk-mq tag set.  cciss_free_gendisk() leaves GD_ADDED set after
+	 * del_gendisk(); disk_release() needs that bit to avoid a second
+	 * blk_mq_exit_queue().
+	 */
 	for (j = 0; j < CISS_MAX_LUN; j++) {
 		struct gendisk *disk = h->gendisk[j];
-		if (disk) {
-			if (disk->state & GD_ADDED) {
-				cciss_destroy_ld_sysfs_entry(h, j, 1);
-				del_gendisk(disk);
-				clear_bit(GD_ADDED, &disk->state);
-			}
-		}
+
+		if (!disk)
+			continue;
+		if (disk->state & GD_ADDED)
+			cciss_destroy_ld_sysfs_entry(h, j, 1);
+		cciss_free_gendisk(h, j);
 	}
 
 #ifdef CONFIG_CISS_SCSI_TAPE
