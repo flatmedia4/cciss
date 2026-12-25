@@ -83,4 +83,4 @@ jobs:
           name: build-logs
           path: |
             openwrt/logs/**
-            openwrt/build_dir/target-x86_64_musl/linux-x86_64/cciss-3.6.26-4.13.16/cciss.c
+            openwrt/build_dir/target-x86_64_musl/linux-x86_64/cciss-3.6.26.4.13.16/cciss.c
