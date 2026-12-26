@@ -81,13 +81,25 @@ jobs:
           restore-keys: |
             openwrt-${{ env.OPENWRT_TAG }}-x86_64-dl-
 
-      - name: Clone OpenWrt and add cciss package
+      - name: Clone OpenWrt and restore download cache
         shell: bash
         run: |
           set -euo pipefail
+          # actions/cache restores openwrt/dl before this step, creating
+          # ./openwrt and making git clone into that path fail. Clone into a
+          # clean path, move the restored dl cache into it, then rename it.
+          SOURCE_DIR="${OPENWRT_DIR}-source"
+          rm -rf "${SOURCE_DIR}"
           git clone --depth 1 --single-branch \
             --branch "${OPENWRT_TAG}" \
-            https://github.com/openwrt/openwrt.git "${OPENWRT_DIR}"
+            https://github.com/openwrt/openwrt.git "${SOURCE_DIR}"
+
+          if [ -d "${OPENWRT_DIR}/dl" ]; then
+            rm -rf "${SOURCE_DIR}/dl"
+            mv "${OPENWRT_DIR}/dl" "${SOURCE_DIR}/dl"
+          fi
+          rm -rf "${OPENWRT_DIR}"
+          mv "${SOURCE_DIR}" "${OPENWRT_DIR}"
 
           test -f package/kernel/kmod-cciss/Makefile
           test -f package/kernel/kmod-cciss/src/cciss.c
