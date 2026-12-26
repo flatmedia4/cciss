@@ -1,0 +1,339 @@
+name: Build HP DL380 G4 USB image (OpenWrt 25.12.7, BIOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-usb-image.yml'
+      - 'package/kernel/kmod-cciss/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-usb-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OPENWRT_TAG: v25.12.7
+  OPENWRT_DIR: openwrt
+  EXPECTED_KERNEL: '6.12.122'
+
+jobs:
+  build-usb-bios:
+    name: x86/64 generic — Legacy BIOS — ext4 USB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout cciss repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Install OpenWrt build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            clang \
+            flex \
+            bison \
+            g++ \
+            gawk \
+            gettext \
+            git \
+            libelf-dev \
+            libncurses-dev \
+            libssl-dev \
+            python3 \
+            python3-dev \
+            python3-setuptools \
+            rsync \
+            swig \
+            time \
+            unzip \
+            wget \
+            xsltproc \
+            zlib1g-dev \
+            file \
+            zstd \
+            kmod
+          df -h /
+
+      - name: Cache OpenWrt source downloads
+        uses: actions/cache@v4
+        with:
+          path: openwrt/dl
+          key: openwrt-${{ env.OPENWRT_TAG }}-x86_64-dl-v1
+          restore-keys: |
+            openwrt-${{ env.OPENWRT_TAG }}-x86_64-dl-
+
+      - name: Clone OpenWrt and add cciss package
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --single-branch \
+            --branch "${OPENWRT_TAG}" \
+            https://github.com/openwrt/openwrt.git "${OPENWRT_DIR}"
+
+          test -f package/kernel/kmod-cciss/Makefile
+          test -f package/kernel/kmod-cciss/src/cciss.c
+          mkdir -p "${OPENWRT_DIR}/package/kernel/kmod-cciss"
+          cp -a package/kernel/kmod-cciss/. \
+            "${OPENWRT_DIR}/package/kernel/kmod-cciss/"
+
+          echo "Repository commit: $(git rev-parse HEAD)"
+          echo "OpenWrt commit: $(git -C "${OPENWRT_DIR}" rev-parse HEAD)"
+          grep -E '^(PKG_NAME|PKG_VERSION|PKG_RELEASE):=' \
+            "${OPENWRT_DIR}/package/kernel/kmod-cciss/Makefile"
+
+      - name: Configure Legacy BIOS USB boot and cciss
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${OPENWRT_DIR}"
+
+          # OpenWrt x86_64's generic kernel fragment disables USB by default
+          # in the generic fragment. Force the DL380 G4's PCI EHCI/UHCI
+          # controllers, USB mass storage, SCSI disk layer and ext4 rootfs
+          # support to be built into the kernel (not loadable modules).
+          KERNEL_FRAGMENT="target/linux/x86/64/config-6.12"
+          test -f "${KERNEL_FRAGMENT}"
+
+          for symbol in \
+            USB \
+            USB_COMMON \
+            USB_PCI \
+            USB_EHCI_HCD \
+            USB_EHCI_PCI \
+            USB_UHCI_HCD \
+            USB_UHCI_ALT \
+            USB_OHCI \
+            USB_OHCI_HCD \
+            USB_OHCI_HCD_PCI \
+            USB_STORAGE \
+            SCSI \
+            SCSI_COMMON \
+            BLK_DEV_SD \
+            EXT4_FS; do
+            sed -i -E "/^(# )?CONFIG_${symbol}(=| is not set)/d" \
+              "${KERNEL_FRAGMENT}"
+          done
+
+          cat >> "${KERNEL_FRAGMENT}" <<'KERNEL_CONFIG'
+
+          # Required before mounting the OpenWrt root filesystem from USB.
+          CONFIG_USB=y
+          CONFIG_USB_COMMON=y
+          CONFIG_USB_PCI=y
+          CONFIG_USB_EHCI_HCD=y
+          CONFIG_USB_EHCI_PCI=y
+          CONFIG_USB_UHCI_HCD=y
+          CONFIG_USB_UHCI_ALT=y
+          CONFIG_USB_OHCI=y
+          CONFIG_USB_OHCI_HCD=y
+          CONFIG_USB_OHCI_HCD_PCI=y
+          CONFIG_USB_STORAGE=y
+          CONFIG_SCSI=y
+          CONFIG_SCSI_COMMON=y
+          CONFIG_BLK_DEV_SD=y
+          CONFIG_EXT4_FS=y
+          KERNEL_CONFIG
+
+          # This is a BIOS-only x86/64 ext4 combined image. No EFI image is
+          # requested. The combined image is written directly to a USB disk.
+          cat > .config <<'OPENWRT_CONFIG'
+          CONFIG_TARGET_x86=y
+          CONFIG_TARGET_x86_64=y
+          CONFIG_TARGET_x86_64_DEVICE_generic=y
+
+          CONFIG_TARGET_ROOTFS_EXT4FS=y
+          # CONFIG_TARGET_ROOTFS_SQUASHFS is not set
+          CONFIG_TARGET_ROOTFS_PARTSIZE=1024
+          CONFIG_TARGET_KERNEL_PARTSIZE=32
+          CONFIG_TARGET_IMAGES_GZIP=y
+
+          CONFIG_GRUB_IMAGES=y
+          # CONFIG_GRUB_EFI_IMAGES is not set
+          CONFIG_GRUB_TIMEOUT="3"
+          CONFIG_GRUB_TITLE="OpenWrt DL380 G4 USB Test"
+
+          CONFIG_PACKAGE_kmod-cciss=y
+          CONFIG_PACKAGE_e2fsprogs=y
+          OPENWRT_CONFIG
+
+          make defconfig
+
+          echo '===== OpenWrt image configuration ====='
+          grep -E '^(CONFIG_TARGET_x86=|CONFIG_TARGET_x86_64=|CONFIG_TARGET_x86_64_DEVICE_generic=|CONFIG_TARGET_ROOTFS_EXT4FS=|CONFIG_TARGET_ROOTFS_PARTSIZE=|CONFIG_TARGET_KERNEL_PARTSIZE=|CONFIG_TARGET_IMAGES_GZIP=|CONFIG_GRUB_IMAGES=|CONFIG_GRUB_EFI_IMAGES=|# CONFIG_GRUB_EFI_IMAGES|CONFIG_PACKAGE_kmod-cciss=|CONFIG_PACKAGE_e2fsprogs=)' .config
+
+          grep -qx 'CONFIG_TARGET_x86=y' .config
+          grep -qx 'CONFIG_TARGET_x86_64=y' .config
+          grep -qx 'CONFIG_TARGET_x86_64_DEVICE_generic=y' .config
+          grep -qx 'CONFIG_TARGET_ROOTFS_EXT4FS=y' .config
+          grep -qx 'CONFIG_GRUB_IMAGES=y' .config
+          grep -qx 'CONFIG_PACKAGE_kmod-cciss=y' .config
+          grep -qx '# CONFIG_GRUB_EFI_IMAGES is not set' .config
+
+      - name: Build complete OpenWrt USB image
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${OPENWRT_DIR}"
+          make -j"$(nproc)" world V=s 2>&1 | tee ../build-usb-image.log
+
+      - name: Verify kernel configuration, cciss module and BIOS image
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${OPENWRT_DIR}"
+
+          KERNEL_CONFIG="$(find build_dir/target-x86_64_musl/linux-x86_64 \
+            -mindepth 2 -maxdepth 2 -type f -name .config -print -quit)"
+          test -n "${KERNEL_CONFIG}"
+          echo "Kernel config: ${KERNEL_CONFIG}"
+
+          # Every item below must be built into vmlinux/bzImage (y), because
+          # the root filesystem and the modules directory are on that USB.
+          for symbol in \
+            USB \
+            USB_COMMON \
+            USB_PCI \
+            USB_EHCI_HCD \
+            USB_EHCI_PCI \
+            USB_UHCI_HCD \
+            USB_UHCI_ALT \
+            USB_OHCI \
+            USB_OHCI_HCD \
+            USB_OHCI_HCD_PCI \
+            USB_STORAGE \
+            SCSI \
+            SCSI_COMMON \
+            BLK_DEV_SD \
+            EXT4_FS; do
+            if ! grep -qx "CONFIG_${symbol}=y" "${KERNEL_CONFIG}"; then
+              echo "ERROR: CONFIG_${symbol} is not built into the kernel" >&2
+              grep -E "^(# )?CONFIG_${symbol}(=| is not set)" "${KERNEL_CONFIG}" || true
+              exit 1
+            fi
+          done
+
+          # The package must be in the root filesystem staging tree, and
+          # its AutoLoad entry must request loading cciss during boot.
+          CCISS_KO="$(find \
+            staging_dir/target-x86_64_musl \
+            build_dir/target-x86_64_musl \
+            -type f -path '*/root-x86/lib/modules/*/cciss.ko' \
+            -print -quit)"
+          test -n "${CCISS_KO}"
+          ROOTFS_ROOT="${CCISS_KO%%/lib/modules/*}"
+          AUTOLOAD_FILE="${ROOTFS_ROOT}/etc/modules.d/40-cciss"
+          test -f "${AUTOLOAD_FILE}"
+          grep -qx 'cciss' "${AUTOLOAD_FILE}"
+
+          CCISS_VERMAGIC="$(modinfo -F vermagic "${CCISS_KO}")"
+          echo "cciss module: ${CCISS_KO}"
+          echo "cciss vermagic: ${CCISS_VERMAGIC}"
+          case "${CCISS_VERMAGIC}" in
+            "${EXPECTED_KERNEL}"*) ;;
+            *)
+              echo "ERROR: cciss vermagic does not match ${EXPECTED_KERNEL}" >&2
+              exit 1
+              ;;
+          esac
+
+          if nm -u "${CCISS_KO}" | grep -q 'check_signature'; then
+            echo 'ERROR: cciss.ko still imports check_signature' >&2
+            exit 1
+          fi
+
+          mapfile -t IMAGES < <(find bin/targets/x86/64 -maxdepth 1 \
+            -type f -name '*generic-ext4-combined.img.gz' -print)
+          if [ "${#IMAGES[@]}" -ne 1 ]; then
+            echo "ERROR: expected exactly one BIOS ext4 combined image; found ${#IMAGES[@]}" >&2
+            find bin/targets/x86/64 -maxdepth 1 -type f -printf '%f\n' || true
+            exit 1
+          fi
+          IMAGE="${IMAGES[0]}"
+          gzip -t "${IMAGE}"
+          IMAGE_SHA256="$(sha256sum "${IMAGE}" | awk '{print $1}')"
+
+          if find bin/targets/x86/64 -maxdepth 1 -type f \
+            -name '*combined-efi*' | grep -q .; then
+            echo 'ERROR: EFI image was produced although this build is BIOS-only' >&2
+            exit 1
+          fi
+
+          printf '%s  %s\n' "${IMAGE_SHA256}" "$(basename "${IMAGE}")" \
+            > "${IMAGE}.sha256"
+
+          {
+            echo "OpenWrt tag: ${OPENWRT_TAG}"
+            echo "OpenWrt commit: $(git -C . rev-parse HEAD 2>/dev/null || true)"
+            echo "cciss repository commit: ${GITHUB_SHA}"
+            echo "Expected kernel: ${EXPECTED_KERNEL}"
+            echo "Actual cciss vermagic: ${CCISS_VERMAGIC}"
+            echo "BIOS image: ${IMAGE}"
+            echo "Image SHA256: ${IMAGE_SHA256}"
+            echo "cciss module: ${CCISS_KO}"
+            echo "Autoload file: ${AUTOLOAD_FILE}"
+            echo
+            echo 'Built-in kernel options:'
+            grep -E '^(CONFIG_USB=|CONFIG_USB_COMMON=|CONFIG_USB_PCI=|CONFIG_USB_EHCI_HCD=|CONFIG_USB_EHCI_PCI=|CONFIG_USB_UHCI_HCD=|CONFIG_USB_UHCI_ALT=|CONFIG_USB_OHCI=|CONFIG_USB_OHCI_HCD=|CONFIG_USB_OHCI_HCD_PCI=|CONFIG_USB_STORAGE=|CONFIG_SCSI=|CONFIG_SCSI_COMMON=|CONFIG_BLK_DEV_SD=|CONFIG_EXT4_FS=)' "${KERNEL_CONFIG}"
+          } > usb-image-build-info.txt
+
+          echo '===== Verified image ====='
+          ls -lh "${IMAGE}"
+          sha256sum "${IMAGE}"
+          echo '===== Verified cciss module ====='
+          file "${CCISS_KO}"
+          modinfo "${CCISS_KO}" | grep -E '^(filename|name|vermagic|depends|parm):' || true
+          echo '===== Built-in USB/rootfs kernel options ====='
+          grep -E '^(CONFIG_USB=|CONFIG_USB_COMMON=|CONFIG_USB_PCI=|CONFIG_USB_EHCI_HCD=|CONFIG_USB_EHCI_PCI=|CONFIG_USB_UHCI_HCD=|CONFIG_USB_UHCI_ALT=|CONFIG_USB_OHCI=|CONFIG_USB_OHCI_HCD=|CONFIG_USB_OHCI_HCD_PCI=|CONFIG_USB_STORAGE=|CONFIG_SCSI=|CONFIG_SCSI_COMMON=|CONFIG_BLK_DEV_SD=|CONFIG_EXT4_FS=)' "${KERNEL_CONFIG}"
+
+      - name: Upload BIOS USB image and build evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: hp-dl380-g4-openwrt-usb-bios
+          path: |
+            openwrt/bin/targets/x86/64/*generic-ext4-combined.img.gz
+            openwrt/bin/targets/x86/64/*generic-ext4-combined.img.gz.sha256
+            openwrt/bin/targets/x86/64/sha256sums
+            openwrt/usb-image-build-info.txt
+            openwrt/.config
+            openwrt/build_dir/target-x86_64_musl/linux-x86_64/linux-6.12.122/.config
+            openwrt/staging_dir/target-x86_64_musl/root-x86/lib/modules/**/cciss.ko
+            openwrt/staging_dir/target-x86_64_musl/root-x86/etc/modules.d/40-cciss
+            openwrt/build_dir/target-x86_64_musl/root-x86/lib/modules/**/cciss.ko
+            openwrt/build_dir/target-x86_64_musl/root-x86/etc/modules.d/40-cciss
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hp-dl380-g4-usb-build-logs
+          path: |
+            build-usb-image.log
+            openwrt/.config
+            openwrt/target/linux/x86/64/config-6.12
+            openwrt/build_dir/target-x86_64_musl/linux-x86_64/linux-6.12.122/.config
+            openwrt/build_dir/target-x86_64_musl/linux-x86_64/cciss-*/cciss.c
+            openwrt/bin/targets/x86/64/sha256sums
+          if-no-files-found: warn
+          retention-days: 14
