@@ -120,8 +120,6 @@ jobs:
             USB_EHCI_HCD \
             USB_EHCI_PCI \
             USB_UHCI_HCD \
-            USB_UHCI_ALT \
-            USB_OHCI \
             USB_OHCI_HCD \
             USB_OHCI_HCD_PCI \
             USB_STORAGE \
@@ -142,8 +140,6 @@ jobs:
           CONFIG_USB_EHCI_HCD=y
           CONFIG_USB_EHCI_PCI=y
           CONFIG_USB_UHCI_HCD=y
-          CONFIG_USB_UHCI_ALT=y
-          CONFIG_USB_OHCI=y
           CONFIG_USB_OHCI_HCD=y
           CONFIG_USB_OHCI_HCD_PCI=y
           CONFIG_USB_STORAGE=y
@@ -215,8 +211,6 @@ jobs:
             USB_EHCI_HCD \
             USB_EHCI_PCI \
             USB_UHCI_HCD \
-            USB_UHCI_ALT \
-            USB_OHCI \
             USB_OHCI_HCD \
             USB_OHCI_HCD_PCI \
             USB_STORAGE \
@@ -292,7 +286,7 @@ jobs:
             echo "Autoload file: ${AUTOLOAD_FILE}"
             echo
             echo 'Built-in kernel options:'
-            grep -E '^(CONFIG_USB=|CONFIG_USB_COMMON=|CONFIG_USB_PCI=|CONFIG_USB_EHCI_HCD=|CONFIG_USB_EHCI_PCI=|CONFIG_USB_UHCI_HCD=|CONFIG_USB_UHCI_ALT=|CONFIG_USB_OHCI=|CONFIG_USB_OHCI_HCD=|CONFIG_USB_OHCI_HCD_PCI=|CONFIG_USB_STORAGE=|CONFIG_SCSI=|CONFIG_SCSI_COMMON=|CONFIG_BLK_DEV_SD=|CONFIG_EXT4_FS=)' "${KERNEL_CONFIG}"
+            grep -E '^(CONFIG_USB=|CONFIG_USB_COMMON=|CONFIG_USB_PCI=|CONFIG_USB_EHCI_HCD=|CONFIG_USB_EHCI_PCI=|CONFIG_USB_UHCI_HCD=|CONFIG_USB_OHCI_HCD=|CONFIG_USB_OHCI_HCD_PCI=|CONFIG_USB_STORAGE=|CONFIG_SCSI=|CONFIG_SCSI_COMMON=|CONFIG_BLK_DEV_SD=|CONFIG_EXT4_FS=)' "${KERNEL_CONFIG}"
           } > usb-image-build-info.txt
 
           echo '===== Verified image ====='
@@ -302,7 +296,7 @@ jobs:
           file "${CCISS_KO}"
           modinfo "${CCISS_KO}" | grep -E '^(filename|name|vermagic|depends|parm):' || true
           echo '===== Built-in USB/rootfs kernel options ====='
-          grep -E '^(CONFIG_USB=|CONFIG_USB_COMMON=|CONFIG_USB_PCI=|CONFIG_USB_EHCI_HCD=|CONFIG_USB_EHCI_PCI=|CONFIG_USB_UHCI_HCD=|CONFIG_USB_UHCI_ALT=|CONFIG_USB_OHCI=|CONFIG_USB_OHCI_HCD=|CONFIG_USB_OHCI_HCD_PCI=|CONFIG_USB_STORAGE=|CONFIG_SCSI=|CONFIG_SCSI_COMMON=|CONFIG_BLK_DEV_SD=|CONFIG_EXT4_FS=)' "${KERNEL_CONFIG}"
+          grep -E '^(CONFIG_USB=|CONFIG_USB_COMMON=|CONFIG_USB_PCI=|CONFIG_USB_EHCI_HCD=|CONFIG_USB_EHCI_PCI=|CONFIG_USB_UHCI_HCD=|CONFIG_USB_OHCI_HCD=|CONFIG_USB_OHCI_HCD_PCI=|CONFIG_USB_STORAGE=|CONFIG_SCSI=|CONFIG_SCSI_COMMON=|CONFIG_BLK_DEV_SD=|CONFIG_EXT4_FS=)' "${KERNEL_CONFIG}"
 
       - name: Upload BIOS USB image and build evidence
         uses: actions/upload-artifact@v4
